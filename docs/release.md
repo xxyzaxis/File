@@ -21,6 +21,8 @@ The files are not signed with a paid certificate, so the first start asks for a 
 - **Mac:** open it once, then System Settings, Privacy & Security, Open Anyway.
 - **Android:** allow installs from your browser or file app.
 
+Linux needs a graphics card with a Vulkan or OpenGL driver, or Ubuntu 24.04 and its like: without a graphics card, the window stays blank on Ubuntu 22.04.
+
 `SHA256SUMS.txt` lists the checksums.
 
 ## What it does
