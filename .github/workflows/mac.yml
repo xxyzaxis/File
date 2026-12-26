@@ -1,0 +1,38 @@
+name: Mac
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build
+        run: FW_UNIVERSAL=1 bash macos/build.sh
+      - name: Pack
+        run: |
+          sh macos/tools/make-dmg.sh
+          mkdir out shots && cp macos/build/foldwick-mac.dmg out/
+      - name: Start it on a real desktop
+        run: |
+          open macos/build/foldwick.app
+          sleep 20
+          screencapture -x shots/mac.png || true
+          pgrep -x Foldwick
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-mac
+          path: shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-mac
+          path: out
+          if-no-files-found: error

@@ -6,11 +6,22 @@ The first release of Foldwick, a fast file manager written in Rust.
 
 | File | For |
 |---|---|
-| `foldwick-win-Setup.exe` | Windows 11, 64-bit: installs for your user |
-| `foldwick-win-Portable.zip` | Windows 11, 64-bit: unzip and run, nothing installed |
-| `foldwick_*_amd64.deb` | Debian and Ubuntu, 64-bit |
+| `foldwick-win-Setup.exe` | Windows 11 on Intel or AMD |
+| `foldwick-win-arm64-Setup.exe` | Windows 11 on ARM (Snapdragon) |
+| `...-Portable.zip` | Windows without installing: unzip and run |
+| `foldwick-mac.dmg` | macOS 26, Apple silicon and Intel |
+| `foldwick-android.apk` | Android 8 and later |
+| `.deb` | Debian, Ubuntu, Mint (`amd64` for PCs, `arm64` for ARM) |
+| `.rpm` | Fedora and others (`x86_64` or `aarch64`) |
+| `.AppImage` | Any other Linux: make it executable and run |
 
-The files are not code-signed, so Windows SmartScreen may warn before the first start. `SHA256SUMS.txt` lists the checksums.
+The files are not signed with a paid certificate, so the first start asks for a confirmation:
+
+- **Windows:** More info, then Run anyway.
+- **Mac:** open it once, then System Settings, Privacy & Security, Open Anyway.
+- **Android:** allow installs from your browser or file app.
+
+`SHA256SUMS.txt` lists the checksums.
 
 ## What it does
 
@@ -18,6 +29,8 @@ The files are not code-signed, so Windows SmartScreen may warn before the first 
 - Archives that open like folders (ZIP, 7z, RAR, tar, ISO)
 - Preview on Space, bulk rename, undo and redo, disk usage
 - 49 interface languages
+
+The Android app is new and smaller: browse, search, copy, move, rename, delete, share, and open or make archives (ZIP, 7z, tar.zst; RAR and ISO open too). It is in English for now.
 
 Updates are not automatic yet: get new versions from this page.
 
