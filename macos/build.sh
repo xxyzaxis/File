@@ -22,15 +22,15 @@ if [ "${FW_UNIVERSAL:-0}" = 1 ]; then
     cargo build "${FW_MAC[@]}" --lib --release --target aarch64-apple-darwin
     cargo build "${FW_MAC[@]}" --lib --release --target x86_64-apple-darwin
     mkdir -p target/mac/universal
-    lipo -create target/mac/aarch64-apple-darwin/release/librf_mac.a target/mac/x86_64-apple-darwin/release/librf_mac.a \
-        -output target/mac/universal/librf_mac.a
-    export FW_RUST_LIB="$PWD/target/mac/universal/librf_mac.a"
+    lipo -create target/mac/aarch64-apple-darwin/release/libfw_mac.a target/mac/x86_64-apple-darwin/release/libfw_mac.a \
+        -output target/mac/universal/libfw_mac.a
+    export FW_RUST_LIB="$PWD/target/mac/universal/libfw_mac.a"
     SWIFT_ARCH=(--arch arm64 --arch x86_64)
 fi
 
 echo "==> Swift bindings"
 cargo run -q --release "${FW_MAC[@]}" --bin uniffi-bindgen -- generate \
-    --library target/mac/release/librf_mac.dylib --language swift --out-dir target/mac/uniffi-swift
+    --library target/mac/release/libfw_mac.dylib --language swift --out-dir target/mac/uniffi-swift
 mkdir -p "$SWIFT_SRC/Foldwick/Generated" "$SWIFT_SRC/fw_macFFI/include"
 cp target/mac/uniffi-swift/fw_mac.swift "$SWIFT_SRC/Foldwick/Generated/RustCore.swift"
 cp target/mac/uniffi-swift/fw_macFFI.h "$SWIFT_SRC/fw_macFFI/include/fw_macFFI.h"

@@ -10,7 +10,14 @@ permissions:
 
 jobs:
   windows:
-    runs-on: windows-latest
+    name: windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-latest, channel: win }
+          - { arch: arm64, os: windows-11-arm, channel: win-arm64 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -35,7 +42,7 @@ jobs:
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
           [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $bmp.Save("$pwd\shots\windows.png")
+          $bmp.Save("$pwd\shots\windows-${{ matrix.arch }}.png")
           $p.Refresh()
           if ($p.HasExited) { throw "foldwick.exe ended by itself with code $($p.ExitCode)" }
           # (a tooltip can be the front window, so any window will do)
@@ -46,7 +53,7 @@ jobs:
         run: |
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           dotnet tool install -g vpk --version 1.2.161
-          vpk pack -u foldwick -v $v -p publish -e foldwick.exe --packTitle Foldwick --packAuthors Foldwick -i crates/fw-app/assets/foldwick.ico -s crates/fw-app/assets/splash.gif --splashProgressColor "#14b8a6" --signParallel 1 --signTemplate "powershell -NoProfile -ExecutionPolicy Bypass -File $pwd/scripts/vpk-sign.ps1 $pwd/launcher/foldwick-launcher.exe {{file}}"
+          vpk pack -u foldwick -v $v -c ${{ matrix.channel }} -r win-${{ matrix.arch }} -p publish -e foldwick.exe --packTitle Foldwick --packAuthors Foldwick -i crates/fw-app/assets/foldwick.ico -s crates/fw-app/assets/splash.gif --splashProgressColor "#14b8a6" --signParallel 1 --signTemplate "powershell -NoProfile -ExecutionPolicy Bypass -File $pwd/scripts/vpk-sign.ps1 $pwd/launcher/foldwick-launcher.exe {{file}}"
           if ($LASTEXITCODE) { throw "vpk failed" }
           Get-ChildItem Releases
           Copy-Item Releases/*-Setup.exe, Releases/*-Portable.zip out
@@ -63,37 +70,92 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: shots
+          name: shots-windows-${{ matrix.arch }}
           path: shots
       - uses: actions/upload-artifact@v4
         with:
-          name: windows
+          name: files-windows-${{ matrix.arch }}
           path: out
           if-no-files-found: error
 
   linux:
-    runs-on: ubuntu-24.04
+    name: linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-22.04 }
+          - { arch: arm64, os: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config cmake libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libdbus-1-dev libasound2-dev
+          sudo apt-get install -y pkg-config cmake libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libdbus-1-dev libasound2-dev rpm xvfb imagemagick mesa-vulkan-drivers fonts-dejavu-core
       - run: rustup update stable --no-self-update && rustup default stable
       - name: Package
         run: |
           bash packaging/linux/build-deb.sh
-          mkdir out && cp target/linux-deb/*.deb out/
+          bash packaging/linux/build-rpm.sh
+          bash packaging/linux/build-appimage.sh
+          mkdir out shots
+          cp target/linux-deb/*.deb target/linux-appimage/*.AppImage out/
+          find target/linux-rpm -name '*.rpm' -exec cp {} out/ \;
+      - name: Start it on a desktop
+        run: |
+          export DISPLAY=:77 APPIMAGE_EXTRACT_AND_RUN=1 FOLDWICK_CONFIG_DIR="$RUNNER_TEMP/foldwick-config"
+          Xvfb :77 -screen 0 1280x800x24 & sleep 3
+          ./out/*.AppImage "$PWD/crates" & app=$!
+          sleep 25
+          import -window root shots/linux-${{ matrix.arch }}.png
+          kill -0 $app
+          test "$(identify -format '%k' shots/linux-${{ matrix.arch }}.png)" -gt 50
+          kill $app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-linux-${{ matrix.arch }}
+          path: shots
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: files-linux-${{ matrix.arch }}
+          path: out
+          if-no-files-found: error
+
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build
+        run: FW_UNIVERSAL=1 bash macos/build.sh
+      - name: Pack
+        run: |
+          sh macos/tools/make-dmg.sh
+          mkdir out shots && cp macos/build/foldwick-mac.dmg out/
+      - name: Start it on a real desktop
+        run: |
+          open macos/build/foldwick.app
+          sleep 20
+          screencapture -x shots/mac.png || true
+          pgrep -x Foldwick
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-mac
+          path: shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-mac
           path: out
           if-no-files-found: error
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux]
+    needs: [windows, linux, mac]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -102,12 +164,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: files
+          pattern: files-*
+          merge-multiple: true
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          mkdir assets && cp files/windows/* files/linux/* assets/
+          mkdir assets && cp files/* assets/
           (cd assets && sha256sum * > SHA256SUMS.txt)
           pre=false; case "$TAG" in *-*) pre=true;; esac
           # the release may be there already: making it on GitHub's page is what creates the tag

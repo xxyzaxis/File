@@ -8,7 +8,7 @@ import PackageDescription
 let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().path
 // The Rust core: this Mac's own build, or the one for both Apple silicon and Intel that
 // build.sh makes for a release (FW_UNIVERSAL=1).
-let rustLib = ProcessInfo.processInfo.environment["FW_RUST_LIB"] ?? "\(repoRoot)/target/mac/release/librf_mac.a"
+let rustLib = ProcessInfo.processInfo.environment["FW_RUST_LIB"] ?? "\(repoRoot)/target/mac/release/libfw_mac.a"
 
 let package = Package(
     name: "Foldwick",
