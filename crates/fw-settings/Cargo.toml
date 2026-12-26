@@ -1,0 +1,29 @@
+[package]
+name = "fw-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "foldwick's settings: the values, their defaults, and reading, migrating and writing settings.toml"
+
+[dependencies]
+fw-core.workspace = true
+fw-i18n.workspace = true
+gpui.workspace = true
+serde.workspace = true
+toml.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+dirs.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+fw-win.workspace = true
+windows.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fw-linux.workspace = true
+
+[dev-dependencies]
+fw-i18n = { workspace = true, features = ["test-threads"] }
+
+[lints.rust]
+non_snake_case = "allow"

@@ -1,0 +1,17 @@
+<!-- Foldwick logo: a folder with a sheet of paper in it and a flame on its front. Source of tools/make_icon.py -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0f766e"/><stop offset="1" stop-color="#0b3b43"/></linearGradient>
+    <linearGradient id="fl" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#0d7f86"/></linearGradient>
+    <linearGradient id="wl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff7dc"/><stop offset="1" stop-color="#ffc94d"/></linearGradient>
+  </defs>
+  <path d="M600 118h232a84 84 0 0 1 84 84v560H108V286a84 84 0 0 1 84-84h296a60 60 0 0 0 46-22l24-34a60 60 0 0 1 42-28z" fill="url(#bl)"/>
+  <path d="M196 236h540l92 92v360H196z" fill="#f4fbfa"/>
+  <path d="M736 236l92 92h-66a26 26 0 0 1-26-26z" fill="#b9dedb"/>
+  <rect x="40" y="318" width="944" height="592" rx="104" fill="url(#fl)"/>
+  <rect x="43" y="321" width="938" height="586" rx="101" fill="none" stroke="#fff" stroke-opacity="0.28" stroke-width="6"/>
+  <g transform="translate(0 -12)">
+    <path d="M500 372c18 92 172 150 172 296a160 160 0 0 1-320 0c0-74 40-118 66-166c14 40 32 56 52 58c22-58 2-122 30-188z" fill="url(#wl)"/>
+    <path d="M514 640c10 40 62 62 62 118a64 64 0 0 1-128 0c0-46 44-66 66-118z" fill="#0f766e" fill-opacity="0.85"/>
+  </g>
+</svg>

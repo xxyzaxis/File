@@ -1,0 +1,673 @@
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
+
+use crate::diskusage::DiskTree;
+
+pub const HEAD: u64 = 64 * 1024;
+const BUF: usize = 1 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Phase {
+	Sizes = 0,
+	Starts = 1,
+	Whole = 2,
+	Done = 3,
+}
+
+#[derive(Default)]
+pub struct Progress {
+	phase: AtomicU8,
+	pub files_done: AtomicU64,
+	pub files_total: AtomicU64,
+	pub bytes_done: AtomicU64,
+	pub bytes_total: AtomicU64,
+}
+
+impl Progress {
+	pub fn phase(&self) -> Phase {
+		match self.phase.load(Ordering::Relaxed) {
+			0 => Phase::Sizes,
+			1 => Phase::Starts,
+			2 => Phase::Whole,
+			_ => Phase::Done,
+		}
+	}
+
+	fn start(&self, Phase: Phase, Files: u64, Bytes: u64) {
+
+		self.files_done.store(0, Ordering::Relaxed);
+		self.bytes_done.store(0, Ordering::Relaxed);
+		self.files_total.store(Files, Ordering::Relaxed);
+		self.bytes_total.store(Bytes, Ordering::Relaxed);
+		self.phase.store(Phase as u8, Ordering::Relaxed);
+
+	}
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dup {
+	pub path: PathBuf,
+	pub modified: u64,
+	pub links: Vec<PathBuf>,
+	pub protected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+	pub size: u64,
+	pub files: Vec<Dup>,
+}
+
+impl Group {
+	pub fn wasted(&self) -> u64 {
+
+		let Plain = self.files.iter().filter(|D| D.links.is_empty()).count() as u64;
+		let Keep = if Plain as usize == self.files.len() { 1 } else { 0 };
+		self.size * Plain.saturating_sub(Keep)
+
+	}
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Outcome {
+	pub groups: Vec<Group>,
+	pub skipped: u32,
+	pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+	pub path: PathBuf,
+	pub size: u64,
+}
+
+pub fn size_groups(Tree: &DiskTree, Under: u32, Min: u64, Cancel: &AtomicBool) -> Vec<Vec<Candidate>> {
+
+	let Min = Min.max(1);
+	let mut Files = Vec::new();
+	let mut Stack = vec![Under];
+	while let Some(D) = Stack.pop() {
+		if Cancel.load(Ordering::Relaxed) {
+			return Vec::new();
+		}
+		if !Tree.is_dir(D) {
+			Files.push(D);
+			continue;
+		}
+		for C in Tree.children(D) {
+			if Tree.is_dir(C) {
+				Stack.push(C);
+			} else if Tree.size(C) >= Min {
+				Files.push(C);
+			}
+		}
+	}
+	Files.retain(|&F| Tree.size(F) >= Min);
+	group_sizes(Files.into_iter().map(|F| (F, Tree.size(F))))
+		.into_iter()
+		.map(|G| G.into_iter().map(|(F, Size)| Candidate { path: Tree.path(F), size: Size }).collect())
+		.collect()
+
+}
+
+fn group_sizes<T>(Items: impl Iterator<Item = (T, u64)>) -> Vec<Vec<(T, u64)>> {
+
+	let mut By: HashMap<u64, Vec<(T, u64)>> = HashMap::new();
+	for (t, S) in Items {
+		By.entry(S).or_default().push((t, S));
+	}
+	By.into_values().filter(|G| G.len() > 1).collect()
+
+}
+
+fn split_by<T, K: std::hash::Hash + Eq>(Group: Vec<T>, Key: impl Fn(&T) -> K) -> Vec<Vec<T>> {
+
+	let mut At: HashMap<K, usize> = HashMap::new();
+	let mut Out: Vec<Vec<T>> = Vec::new();
+	for t in Group {
+		let I = *At.entry(Key(&t)).or_insert_with(|| {
+			Out.push(Vec::new());
+			Out.len() - 1
+		});
+		Out[I].push(t);
+	}
+	Out.retain(|G| G.len() > 1);
+	Out
+
+}
+
+#[derive(Debug, Clone)]
+struct Read1 {
+	path: PathBuf,
+	size: u64,
+	modified: u64,
+	protected: bool,
+	id: (u64, u64),
+	head: [u8; 32],
+}
+
+fn merge_links(Group: Vec<Read1>) -> Vec<(Read1, Vec<PathBuf>)> {
+
+	let mut Out: Vec<(Read1, Vec<PathBuf>)> = Vec::new();
+	for R in Group {
+		match Out.iter_mut().find(|(O, _)| O.id == R.id) {
+			Some((_, Links)) => Links.push(R.path),
+			None => Out.push((R, Vec::new())),
+		}
+	}
+	Out
+
+}
+
+fn order(Groups: &mut [Group]) {
+
+	for G in Groups.iter_mut() {
+		G.files.sort_by(|A, B| A.path.cmp(&B.path));
+	}
+	Groups.sort_by(|A, B| B.wasted().cmp(&A.wasted()).then(B.size.cmp(&A.size)).then_with(|| A.files[0].path.cmp(&B.files[0].path)));
+
+}
+
+fn filetime(Md: &std::fs::Metadata) -> u64 {
+
+	let Ticks = (Md.mtime() as i128 + 11_644_473_600i64 as i128) * 10_000_000 + Md.mtime_nsec() as i128 / 100;
+	Ticks.clamp(0, u64::MAX as i128) as u64
+
+}
+
+fn look(path: &Path) -> Option<(u64, u64)> {
+
+	let Md = std::fs::symlink_metadata(path).ok()?;
+	Md.file_type().is_file().then(|| (Md.len(), filetime(&Md)))
+
+}
+
+pub fn unchanged(path: &Path, Size: u64, Modified: u64) -> bool {
+	look(path).is_some_and(|(S, M)| S == Size && M == Modified)
+}
+
+pub fn protected_roots() -> Vec<PathBuf> {
+
+	let mut Out: Vec<PathBuf> = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/boot", "/opt", "/var", "/snap", "/nix", "/gnu"]
+		.into_iter()
+		.map(PathBuf::from)
+		.collect();
+	if let Some(Home) = dirs::home_dir() {
+		Out.push(Home.join(".local/share/flatpak"));
+		Out.push(Home.join(".local/share/Trash"));
+	}
+	Out
+
+}
+
+pub fn is_protected(path: &Path, Roots: &[PathBuf]) -> bool {
+
+	if Roots.iter().any(|R| path.starts_with(R)) {
+		return true;
+	}
+	path.components().any(|C| {
+		let N = C.as_os_str().to_string_lossy();
+		N == ".Trash" || N.strip_prefix(".Trash-").is_some_and(|Uid| !Uid.is_empty() && Uid.bytes().all(|B| B.is_ascii_digit()))
+	})
+
+}
+
+fn hash(F: &mut File, Limit: u64, Cancel: &AtomicBool, Progress: &Progress) -> Option<[u8; 32]> {
+
+	let mut H = Sha256::new();
+	let mut Buf = vec![0u8; BUF.min(Limit as usize).max(1)];
+	let mut Left = Limit;
+	while Left > 0 {
+		if Cancel.load(Ordering::Relaxed) {
+			return None;
+		}
+		let Want = Buf.len().min(Left as usize);
+		let N = F.read(&mut Buf[..Want]).ok()?;
+		if N == 0 {
+			return None;
+		}
+		H.update(&Buf[..N]);
+		Left -= N as u64;
+		Progress.bytes_done.fetch_add(N as u64, Ordering::Relaxed);
+	}
+	Some(H.finalize().into())
+
+}
+
+fn read_start(C: &Candidate, Roots: &[PathBuf], Cancel: &AtomicBool, Progress: &Progress) -> Option<Read1> {
+
+	let (Size, Modified) = look(&C.path)?;
+	if Size != C.size {
+		return None;
+	}
+	let mut F = File::open(&C.path).ok()?;
+	let Md = F.metadata().ok()?;
+	if !Md.file_type().is_file() || Md.len() != Size {
+		return None;
+	}
+	let Head = hash(&mut F, Size.min(HEAD), Cancel, Progress)?;
+	Some(Read1 { path: C.path.clone(), size: Size, modified: Modified, protected: is_protected(&C.path, Roots), id: (Md.dev(), Md.ino()), head: Head })
+
+}
+
+fn read_whole(R: &Read1, Cancel: &AtomicBool, Progress: &Progress) -> Option<[u8; 32]> {
+
+	let mut F = File::open(&R.path).ok()?;
+	let Md = F.metadata().ok()?;
+	if (Md.dev(), Md.ino()) != R.id || Md.len() != R.size {
+		return None;
+	}
+	hash(&mut F, R.size, Cancel, Progress)
+
+}
+
+fn par_map<T: Sync, R: Send>(Items: &[T], Threads: usize, Work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+
+	let Next = AtomicUsize::new(0);
+	let Done: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(Items.len()));
+	std::thread::scope(|S| {
+		for I in 0..Threads.clamp(1, Items.len().max(1)) {
+			let (Next, Done, Work) = (&Next, &Done, &Work);
+			let Spawned = std::thread::Builder::new().name(format!("fw-duplicates-{I}")).spawn_scoped(S, move || {
+				unsafe {
+					let Tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+					libc::setpriority(libc::PRIO_PROCESS, Tid, 10);
+				}
+				loop {
+					let K = Next.fetch_add(1, Ordering::Relaxed);
+					let Some(Item) = Items.get(K) else { break };
+					let R = Work(Item);
+					Done.lock().push((K, R));
+				}
+			});
+			if let Err(E) = Spawned {
+				log::warn!("duplicates: no reader thread: {E}");
+			}
+		}
+	});
+	let mut Done = Done.into_inner();
+	if Done.len() < Items.len() {
+		let Have: std::collections::HashSet<usize> = Done.iter().map(|(K, _)| *K).collect();
+		Done.extend(Items.iter().enumerate().filter(|(K, _)| !Have.contains(K)).map(|(K, t)| (K, Work(t))));
+	}
+	Done.sort_unstable_by_key(|(K, _)| *K);
+	Done.into_iter().map(|(_, R)| R).collect()
+
+}
+
+pub fn find(Groups: Vec<Vec<Candidate>>, Threads: usize, Cancel: &AtomicBool, Progress: &Progress) -> Outcome {
+
+	let Skipped = AtomicU32::new(0);
+	let Roots = protected_roots();
+	let All: Vec<Candidate> = Groups.into_iter().flatten().collect();
+	Progress.start(Phase::Starts, All.len() as u64, All.iter().map(|C| C.size.min(HEAD)).sum());
+	let read: Vec<Read1> = par_map(&All, Threads, |C| {
+		let R = read_start(C, &Roots, Cancel, Progress);
+		Progress.files_done.fetch_add(1, Ordering::Relaxed);
+		if R.is_none() && !Cancel.load(Ordering::Relaxed) {
+			Skipped.fetch_add(1, Ordering::Relaxed);
+		}
+		R
+	})
+	.into_iter()
+	.flatten()
+	.collect();
+	if Cancel.load(Ordering::Relaxed) {
+		return Outcome { cancelled: true, ..Outcome::default() };
+	}
+	let mut Pending: Vec<Vec<(Read1, Vec<PathBuf>)>> = Vec::new();
+	for G in split_by(read, |R| (R.size, R.head)) {
+		let G = merge_links(G);
+		if G.len() > 1 {
+			Pending.push(G);
+		}
+	}
+	let (Done, Whole): (Vec<_>, Vec<_>) = Pending.into_iter().partition(|G| G[0].0.size <= HEAD);
+	let mut Out: Vec<Group> = Done.into_iter().map(to_group).collect();
+	let Todo: Vec<&Read1> = Whole.iter().flatten().map(|(R, _)| R).collect();
+	Progress.start(Phase::Whole, Todo.len() as u64, Todo.iter().map(|R| R.size).sum());
+	let Hashes = par_map(&Todo, Threads, |R| {
+		let H = read_whole(R, Cancel, Progress);
+		Progress.files_done.fetch_add(1, Ordering::Relaxed);
+		if H.is_none() && !Cancel.load(Ordering::Relaxed) {
+			Skipped.fetch_add(1, Ordering::Relaxed);
+		}
+		H
+	});
+	if Cancel.load(Ordering::Relaxed) {
+		return Outcome { cancelled: true, ..Outcome::default() };
+	}
+	let Hashed: HashMap<PathBuf, [u8; 32]> = Todo.iter().zip(Hashes).filter_map(|(R, H)| Some((R.path.clone(), H?))).collect();
+	for G in Whole {
+		let Known: Vec<_> = G.into_iter().filter_map(|E| Hashed.get(&E.0.path).map(|H| (*H, E))).collect();
+		Out.extend(split_by(Known, |(H, _)| *H).into_iter().map(|G| to_group(G.into_iter().map(|(_, E)| E).collect())));
+	}
+	order(&mut Out);
+	Progress.phase.store(Phase::Done as u8, Ordering::Relaxed);
+	Outcome { groups: Out, skipped: Skipped.into_inner(), cancelled: false }
+
+}
+
+fn to_group(G: Vec<(Read1, Vec<PathBuf>)>) -> Group {
+	Group {
+		size: G[0].0.size,
+		files: G.into_iter().map(|(R, Links)| Dup { path: R.path, modified: R.modified, links: Links, protected: R.protected }).collect(),
+	}
+}
+
+pub fn readers_for(Root: &Path) -> usize {
+	if crate::drives::seek_penalty(Root) == Some(true) { 1 } else { 4 }
+}
+
+pub struct DupScan {
+	cancel: Arc<AtomicBool>,
+	progress: Arc<Progress>,
+	result: Arc<Mutex<Option<Outcome>>>,
+}
+
+impl DupScan {
+	pub fn start(Tree: Arc<DiskTree>, Under: u32, Min: u64) -> DupScan {
+
+		let Scan = DupScan { cancel: Arc::default(), progress: Arc::default(), result: Arc::default() };
+		let (Cancel, Progress, Result) = (Scan.cancel.clone(), Scan.progress.clone(), Scan.result.clone());
+		let _ = std::thread::Builder::new().name("fw-duplicates".into()).spawn(move || {
+			let Groups = size_groups(&Tree, Under, Min, &Cancel);
+			let Threads = readers_for(Tree.root_path());
+			drop(Tree);
+			let Out = if Cancel.load(Ordering::Relaxed) { Outcome { cancelled: true, ..Outcome::default() } } else { find(Groups, Threads, &Cancel, &Progress) };
+			*Result.lock() = Some(Out);
+		});
+		Scan
+
+	}
+
+	pub fn progress(&self) -> &Progress {
+		&self.progress
+	}
+
+	pub fn take(&self) -> Option<Outcome> {
+		self.result.lock().take()
+	}
+
+	pub fn cancel(&self) {
+		self.cancel.store(true, Ordering::Relaxed);
+	}
+}
+
+impl Drop for DupScan {
+	fn drop(&mut self) {
+		self.cancel();
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::fs;
+
+	fn temp(Name: &str) -> PathBuf {
+
+		let D = std::env::temp_dir().join(format!("fw-linux-dups-{Name}-{}", std::process::id()));
+		let _ = fs::remove_dir_all(&D);
+		fs::create_dir_all(&D).unwrap();
+		D
+
+	}
+
+	fn tree(Dir: &Path) -> DiskTree {
+		DiskTree::build(Dir, &AtomicBool::new(false), &crate::diskusage::Progress::default())
+	}
+
+	fn search(Dir: &Path, Min: u64) -> Outcome {
+
+		let Groups = size_groups(&tree(Dir), 0, Min, &AtomicBool::new(false));
+		find(Groups, 2, &AtomicBool::new(false), &Progress::default())
+
+	}
+
+	fn names(G: &Group) -> Vec<String> {
+		G.files.iter().map(|D| D.path.file_name().unwrap().to_string_lossy().into_owned()).collect()
+	}
+
+	#[test]
+	fn sizes_only_one_file_has_are_dropped() {
+
+		let G = group_sizes([("a", 5), ("b", 7), ("c", 5), ("d", 9), ("e", 9), ("f", 9)].into_iter());
+		let mut Lens: Vec<usize> = G.iter().map(Vec::len).collect();
+		Lens.sort();
+		assert_eq!(Lens, vec![2, 3]);
+
+	}
+
+	#[test]
+	fn a_split_keeps_order_and_drops_lone_keys() {
+		assert_eq!(split_by(vec![1, 2, 3, 4, 5, 6], |n| n % 4), vec![vec![1, 5], vec![2, 6]]);
+	}
+
+	#[test]
+	fn the_biggest_waste_comes_first() {
+
+		let D = |P: &str| Dup { path: P.into(), modified: 0, links: Vec::new(), protected: false };
+		let mut G = vec![
+			Group { size: 10, files: vec![D("b"), D("a")] },
+			Group { size: 4, files: vec![D("x"), D("y"), D("z"), D("w")] },
+			Group { size: 100, files: vec![D("m"), D("n")] },
+		];
+		order(&mut G);
+		assert_eq!(G.iter().map(Group::wasted).collect::<Vec<_>>(), vec![100, 12, 10]);
+		assert_eq!(G[2].files[0].path, PathBuf::from("a"));
+
+	}
+
+	#[test]
+	fn identical_files_are_found_and_lookalikes_are_not() {
+
+		let Dir = temp("find");
+		let Big: Vec<u8> = (0..200_000u32).map(|I| (I % 251) as u8).collect();
+		fs::write(Dir.join("a.bin"), &Big).unwrap();
+		fs::create_dir(Dir.join("sub")).unwrap();
+		fs::write(Dir.join("sub").join("a copy.bin"), &Big).unwrap();
+		let mut Tail = Big.clone();
+		*Tail.last_mut().unwrap() ^= 1;
+		fs::write(Dir.join("tail.bin"), &Tail).unwrap();
+		let mut Head = Big.clone();
+		Head[0] ^= 1;
+		fs::write(Dir.join("head.bin"), &Head).unwrap();
+		fs::write(Dir.join("s1.txt"), b"same small text").unwrap();
+		fs::write(Dir.join("s2.txt"), b"same small text").unwrap();
+		fs::write(Dir.join("e1"), b"").unwrap();
+		fs::write(Dir.join("e2"), b"").unwrap();
+
+		let Progress = Progress::default();
+		let Out = find(size_groups(&tree(&Dir), 0, 1, &AtomicBool::new(false)), 2, &AtomicBool::new(false), &Progress);
+		assert!(!Out.cancelled);
+		assert_eq!(Out.skipped, 0);
+		assert_eq!(Out.groups.len(), 2, "{:?}", Out.groups);
+		assert_eq!(Out.groups[0].size, 200_000);
+		assert_eq!(names(&Out.groups[0]), vec!["a.bin", "a copy.bin"]);
+		assert_eq!(names(&Out.groups[1]), vec!["s1.txt", "s2.txt"]);
+		assert_eq!(Progress.phase(), Phase::Done);
+		assert_eq!(Progress.files_total.load(Ordering::Relaxed), 3);
+		assert_eq!(Progress.bytes_done.load(Ordering::Relaxed), 600_000);
+
+		let Out = search(&Dir, 1000);
+		assert_eq!(Out.groups.len(), 1);
+		fs::remove_dir_all(&Dir).unwrap();
+
+	}
+
+	#[test]
+	fn the_modified_time_is_a_filetime() {
+
+		let Dir = temp("filetime");
+		let P = Dir.join("f");
+		fs::write(&P, b"x").unwrap();
+		let (_, Modified) = look(&P).unwrap();
+		let Ms = fw_core::format::filetime_to_unix_ms(Modified);
+		let Now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+		assert!((Now - Ms).abs() < 60_000, "{Ms} against {Now}");
+		fs::remove_dir_all(&Dir).unwrap();
+
+	}
+
+	#[test]
+	fn hard_links_of_one_file_are_one_file() {
+
+		let Dir = temp("links");
+		let Body = vec![7u8; 100_000];
+		fs::write(Dir.join("one.bin"), &Body).unwrap();
+		fs::hard_link(Dir.join("one.bin"), Dir.join("one link.bin")).unwrap();
+		assert!(search(&Dir, 1).groups.is_empty());
+		fs::write(Dir.join("two.bin"), &Body).unwrap();
+		let Out = search(&Dir, 1);
+		assert_eq!(Out.groups.len(), 1);
+		let G = &Out.groups[0];
+		assert_eq!(G.files.len(), 2);
+		assert_eq!(G.wasted(), 100_000);
+		assert_eq!(G.files.iter().map(|d| d.links.len()).sum::<usize>(), 1);
+		fs::remove_dir_all(&Dir).unwrap();
+
+	}
+
+	#[test]
+	fn a_copy_with_other_names_frees_nothing() {
+
+		let D = |P: &str, Links: usize| Dup { path: P.into(), modified: 0, links: vec![PathBuf::from("other"); Links], protected: false };
+		let G = Group { size: 10, files: vec![D("a", 0), D("b", 0), D("c", 0)] };
+		assert_eq!(G.wasted(), 20);
+		let G = Group { size: 10, files: vec![D("a", 1), D("b", 0), D("c", 0)] };
+		assert_eq!(G.wasted(), 20);
+		let G = Group { size: 10, files: vec![D("a", 1), D("b", 2)] };
+		assert_eq!(G.wasted(), 0);
+
+	}
+
+	#[test]
+	fn a_file_gone_since_the_tree_was_made_is_skipped() {
+
+		let Dir = temp("gone");
+		for N in ["x", "y", "z"] {
+			fs::write(Dir.join(N), b"twelve bytes").unwrap();
+		}
+		let t = tree(&Dir);
+		fs::remove_file(Dir.join("z")).unwrap();
+		let Groups = size_groups(&t, 0, 1, &AtomicBool::new(false));
+		let Out = find(Groups, 1, &AtomicBool::new(false), &Progress::default());
+		assert_eq!(Out.skipped, 1);
+		assert_eq!(Out.groups.len(), 1);
+		assert_eq!(Out.groups[0].files.len(), 2);
+		fs::remove_dir_all(&Dir).unwrap();
+
+	}
+
+	#[test]
+	fn a_named_pipe_is_never_opened() {
+
+		let Dir = temp("fifo");
+		fs::write(Dir.join("a"), b"0123456789").unwrap();
+		fs::write(Dir.join("b"), b"0123456789").unwrap();
+		let t = tree(&Dir);
+		fs::remove_file(Dir.join("b")).unwrap();
+		let Fifo = std::ffi::CString::new(Dir.join("b").to_str().unwrap()).unwrap();
+		assert_eq!(unsafe { libc::mkfifo(Fifo.as_ptr(), 0o600) }, 0);
+		let Out = find(size_groups(&t, 0, 1, &AtomicBool::new(false)), 1, &AtomicBool::new(false), &Progress::default());
+		assert_eq!((Out.skipped, Out.groups.len()), (1, 0));
+		fs::remove_dir_all(&Dir).unwrap();
+
+	}
+
+	#[test]
+	fn a_cancelled_search_finds_nothing() {
+
+		let Dir = temp("cancel");
+		fs::write(Dir.join("a"), b"0123456789").unwrap();
+		fs::write(Dir.join("b"), b"0123456789").unwrap();
+		let Groups = size_groups(&tree(&Dir), 0, 1, &AtomicBool::new(false));
+		let Out = find(Groups, 1, &AtomicBool::new(true), &Progress::default());
+		assert!(Out.cancelled);
+		assert!(Out.groups.is_empty());
+		fs::remove_dir_all(&Dir).unwrap();
+
+	}
+
+	#[test]
+	fn a_changed_file_is_told() {
+
+		let Dir = temp("changed");
+		let P = Dir.join("f");
+		fs::write(&P, b"abc").unwrap();
+		let (Size, Modified) = look(&P).unwrap();
+		assert!(unchanged(&P, Size, Modified));
+		fs::write(&P, b"abcd").unwrap();
+		assert!(!unchanged(&P, Size, Modified));
+		assert!(!unchanged(&Dir.join("nothing"), Size, Modified));
+		fs::write(&P, b"abc").unwrap();
+		let (Size, Modified) = look(&P).unwrap();
+		std::os::unix::fs::symlink(&P, Dir.join("link")).unwrap();
+		assert!(!unchanged(&Dir.join("link"), Size, Modified));
+		fs::remove_dir_all(&Dir).unwrap();
+
+	}
+
+	#[test]
+	fn a_search_under_a_folder_stays_in_it() {
+
+		let Dir = temp("under");
+		fs::create_dir(Dir.join("in")).unwrap();
+		fs::write(Dir.join("in").join("a"), b"same").unwrap();
+		fs::write(Dir.join("in").join("b"), b"same").unwrap();
+		fs::write(Dir.join("c"), b"same").unwrap();
+		let t = tree(&Dir);
+		let Under = t.find(&Dir.join("in")).unwrap();
+		let Groups = size_groups(&t, Under, 1, &AtomicBool::new(false));
+		assert_eq!(Groups.len(), 1);
+		assert_eq!(Groups[0].len(), 2);
+		fs::remove_dir_all(&Dir).unwrap();
+
+	}
+
+	#[test]
+	fn what_the_system_keeps_is_protected() {
+
+		let Roots = vec![PathBuf::from("/usr"), PathBuf::from("/etc"), PathBuf::from("/home/me/.local/share/Trash")];
+		let P = |path: &str| is_protected(Path::new(path), &Roots);
+		assert!(P("/usr/share/doc/libfoo/copyright"));
+		assert!(P("/etc/alternatives/x"));
+		assert!(P("/home/me/.local/share/Trash/files/a.txt"));
+		assert!(!P("/usr-backup/a"));
+		assert!(!P("/home/me/USR/a"));
+		assert!(!P("/home/me/Documents/a.pdf"));
+		assert!(P("/media/me/stick/.Trash-1000/files/a.jpg"));
+		assert!(P("/mnt/data/.Trash/1000/files/a.jpg"));
+		assert!(!P("/mnt/data/.Trash-me/a.jpg"));
+		assert!(!P("/mnt/data/.Trashcan/a.jpg"));
+
+	}
+
+	#[test]
+	fn the_real_system_folders_are_listed() {
+
+		let Roots = protected_roots();
+		assert!(is_protected(Path::new("/usr/lib/os-release"), &Roots));
+		assert!(!is_protected(&std::env::temp_dir().join("x"), &Roots));
+
+	}
+
+	#[test]
+	fn par_map_keeps_the_order_and_does_every_item() {
+
+		let Items: Vec<u32> = (0..1000).collect();
+		assert_eq!(par_map(&Items, 4, |n| n * 2), Items.iter().map(|n| n * 2).collect::<Vec<_>>());
+		assert!(par_map(&[] as &[u32], 4, |n| *n).is_empty());
+
+	}
+}

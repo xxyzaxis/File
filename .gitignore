@@ -1,0 +1,12 @@
+/target
+*.pdb
+/.claude/
+.superpowers/
+/notes/
+/foldwickcom/
+/macos/.build/
+/macos/build/
+/macos/Sources/Foldwick/Generated/
+/macos/Sources/fw_macFFI/include/
+/crates/fw-mac/target/
+/.agent-screenshots/

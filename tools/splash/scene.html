@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; background: #0b0b0d; overflow: hidden; }
+  #stage { position: relative; width: 520px; height: 300px; background: radial-gradient(circle at 150px 150px, #12302f 0, #0b0b0d 210px); }
+  #glow { position: absolute; left: 60px; top: 70px; width: 180px; height: 180px; border-radius: 50%; background: radial-gradient(circle, #ffc94d66, #ffc94d00 68%); }
+  #logo { position: absolute; left: 68px; top: 60px; width: 168px; height: 168px; }
+  #name { position: absolute; left: 262px; top: 70px; height: 144px; }
+  #logo svg, #name svg { width: 100%; height: 100%; overflow: visible; }
+  #name svg { width: auto; }
+</style>
+<div id="stage"><div id="glow"></div><div id="logo"></div><div id="name"></div></div>
+<script>
+  // t runs from 0 to 1 and every motion repeats a whole number of times, so the loop is seamless
+  window.draw = (t) => {
+    const wave = (n, shift = 0) => Math.sin(2 * Math.PI * (n * t + shift));
+    const flames = document.querySelectorAll("#logo g path");
+    flames[0].setAttribute("transform", `translate(512 828) skewX(${3.2 * wave(2) + 1.6 * wave(5, .3)}) scale(${1 + .025 * wave(3, .1)} ${1 + .06 * wave(3) + .03 * wave(7, .2)}) translate(-512 -828)`);
+    flames[1].setAttribute("transform", `translate(512 822) skewX(${-3 * wave(2, .1)}) scale(1 ${1 + .1 * wave(4, .4)}) translate(-512 -822)`);
+    document.getElementById("logo").style.transform = `translateY(${3 * wave(1)}px)`;
+    document.getElementById("glow").style.opacity = .75 + .2 * wave(3) + .05 * wave(7);
+  };
+</script>
