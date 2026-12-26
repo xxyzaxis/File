@@ -36,7 +36,7 @@ cat > "$STAGE/DEBIAN/control" <<EOF
 Package: foldwick
 Version: ${DEBVER}
 Architecture: ${DEBARCH}
-Maintainer: Moses Olabhele Esangbedo <mesangbedo@gmail.com>
+Maintainer: Foldwick <noreply@foldwick.example>
 Installed-Size: ${SIZE}
 Depends: libc6, libgcc-s1, libxcb1, libxau6, libxdmcp6, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0, libbsd0, libmd0, libvulkan1, mesa-vulkan-drivers | vulkan-icd, libwayland-client0, libwayland-egl1, libegl1, fontconfig, fonts-dejavu-core | fonts-noto-core | fonts-liberation2 | fonts-liberation
 Recommends: libglib2.0-bin, xdg-utils, gvfs-backends
@@ -44,7 +44,7 @@ Section: utils
 Priority: optional
 Description: A file manager that never waits on the disk
   Tabs, dual panes, archives that open like folders and a preview on Space.
-  Written from scratch in Rust, for Windows and macOS; Linux port in progress.
+  Written in Rust.
 EOF
 
 dpkg-deb --root-owner-group --build "$STAGE" "$OUT_DIR/foldwick_${DEBVER}_${DEBARCH}.deb"

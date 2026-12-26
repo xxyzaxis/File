@@ -55,5 +55,5 @@ install -m 0644 %{SOURCE5} %{buildroot}%{_datadir}/doc/foldwick/copyright
 %{_datadir}/doc/foldwick/copyright
 
 %changelog
-* Tue Dec 15 2026 Moses Olabhele Esangbedo <mesangbedo@gmail.com> - 1.3.0~beta.1-1
+* Tue Dec 15 2026 Foldwick <noreply@foldwick.example> - 1.3.0~beta.1-1
 - Initial Linux RPM package
