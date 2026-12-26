@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/fw-core", "crates/fw-win", "crates/fw-startup", "crates/fw-glass", "crates/fw-linux", "crates/fw-app", "crates/fw-ui", "crates/fw-i18n", "crates/fw-settings", "crates/fw-nearby", "crates/fw-archive", "crates/fw-dialog", "crates/fw-shellguard", "crates/fw-elevate", "crates/fw-launcher", "crates/fw-player", "crates/rustdecoder", "crates/fw-jxl", "crates/fw-convert", "tools/gpustress"]
 # The macOS app (Swift in macos/, its Rust bridge in crates/fw-mac) is built on the Mac only, as a workspace of its own.
 # fuzz/ is a cargo-fuzz project (nightly + sanitizers), a workspace of its own.
-exclude = ["crates/fw-mac", "macos", "vendor/velopack", "vendor/gpui", "fuzz"]
+exclude = ["crates/fw-mac", "macos", "vendor/velopack", "vendor/gpui", "fuzz", "crates/fw-android"]
 
 [workspace.package]
 version = "1.3.5-beta.1"

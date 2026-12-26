@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "fw-android"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "The archive engine for the Android app"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fw-archive = { path = "../fw-archive" }
+anyhow = "1"
+jni = "0.21"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[lints.rust]
+non_snake_case = "allow"

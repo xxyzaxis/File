@@ -10,3 +10,4 @@
 /macos/Sources/fw_macFFI/include/
 /crates/fw-mac/target/
 /.agent-screenshots/
+/crates/fw-android/target/

@@ -1,0 +1,67 @@
+name: Android
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - name: Archive engine
+        run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cd crates/fw-android
+          cargo test --locked
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 26 build --release --locked
+          for pair in aarch64-linux-android:arm64-v8a armv7-linux-androideabi:armeabi-v7a x86_64-linux-android:x86_64; do
+            install -D "target/${pair%%:*}/release/libfw_android.so" "../../android/app/src/main/jniLibs/${pair##*:}/libfw_android.so"
+          done
+      - name: Signing key
+        env:
+          KEY: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          [ -z "$KEY" ] && { echo "::warning::No ANDROID_KEYSTORE secret: this APK gets a throwaway key, so it cannot update an installed copy"; exit 0; }
+          echo "$KEY" | base64 -d > "$RUNNER_TEMP/foldwick.jks"
+          echo "FOLDWICK_KEYSTORE=$RUNNER_TEMP/foldwick.jks" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          FOLDWICK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          gradle -p android assembleRelease assembleDebug assembleDebugAndroidTest
+          mkdir out shots && cp android/app/build/outputs/apk/release/app-release.apk out/foldwick-android.apk
+      - name: Emulator access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Test on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          script: bash android/test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-android
+          path: shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-android
+          path: out
+          if-no-files-found: error

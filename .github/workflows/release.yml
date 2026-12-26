@@ -153,9 +153,13 @@ jobs:
           path: out
           if-no-files-found: error
 
+  android:
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux, mac]
+    needs: [windows, linux, mac, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
