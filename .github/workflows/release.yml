@@ -108,6 +108,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           mkdir assets && cp files/* assets/
+          # GitHub turns "~" in a file name into "."
+          for f in assets/*~*; do [ -e "$f" ] && mv "$f" "${f//\~/.}"; done
           (cd assets && sha256sum * > SHA256SUMS.txt)
           pre=false; case "$TAG" in *-*) pre=true;; esac
           # the release may be there already: making it on GitHub's page is what creates the tag
