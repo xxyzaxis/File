@@ -109,5 +109,8 @@ jobs:
         run: |
           mkdir assets && cp files/windows/* files/linux/* assets/
           (cd assets && sha256sum * > SHA256SUMS.txt)
-          flag=""; case "$TAG" in *-*) flag="--prerelease";; esac
-          gh release create "$TAG" assets/* --title "Foldwick ${TAG#v}" --notes-file docs/release.md $flag
+          pre=false; case "$TAG" in *-*) pre=true;; esac
+          # the release may be there already: making it on GitHub's page is what creates the tag
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Foldwick ${TAG#v}" --notes "" --prerelease=$pre
+          gh release upload "$TAG" assets/* --clobber
+          gh release edit "$TAG" --title "Foldwick ${TAG#v}" --notes-file docs/release.md --prerelease=$pre
