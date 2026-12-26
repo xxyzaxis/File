@@ -38,8 +38,8 @@ jobs:
           $bmp.Save("$pwd\shots\windows.png")
           $p.Refresh()
           if ($p.HasExited) { throw "foldwick.exe ended by itself with code $($p.ExitCode)" }
-          "window title: $($p.MainWindowTitle)"
-          if (-not $p.MainWindowTitle) { throw "foldwick.exe shows no window" }
+          # (a tooltip can be the front window, so any window will do)
+          if ($p.MainWindowHandle -eq 0) { throw "foldwick.exe shows no window" }
           Stop-Process -Id $p.Id -Force
       - name: Pack
         shell: pwsh
@@ -50,6 +50,16 @@ jobs:
           if ($LASTEXITCODE) { throw "vpk failed" }
           Get-ChildItem Releases
           Copy-Item Releases/*-Setup.exe, Releases/*-Portable.zip out
+      - name: Install it
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem out/*-Setup.exe).FullName
+          $p = Start-Process $setup -ArgumentList '--silent' -PassThru
+          if (-not $p.WaitForExit(120000)) { throw "the installer did not finish" }
+          if ($p.ExitCode) { throw "the installer ended with code $($p.ExitCode)" }
+          foreach ($f in 'foldwick.exe', 'Update.exe', 'current/foldwick.exe') {
+            if (-not (Test-Path "$env:LOCALAPPDATA/foldwick/$f")) { throw "$f was not installed" }
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
